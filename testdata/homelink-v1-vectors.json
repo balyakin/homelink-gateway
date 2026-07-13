@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "psk_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "psk_b64u": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "signal": {
+    "type": "c.offer",
+    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+    "seq": 1,
+    "ts_ms": 1710000000000,
+    "payload_utf8": "{\"type\":\"offer\",\"sdp\":\"v=0\\r\\n\"}",
+    "payload_b64u": "eyJ0eXBlIjoib2ZmZXIiLCJzZHAiOiJ2PTBcclxuIn0",
+    "mac_b64u": "2yLlwjZEr9VLTxb-GfarNEEz0ES5rcaS8ANwkXYnuaY"
+  },
+  "auth": {
+    "session_id": "550e8400-e29b-41d4-a716-446655440000",
+    "server_nonce_b64u": "AAECAwQFBgcICQoLDA0ODw",
+    "client_nonce_b64u": "8PHy8_T19vf4-fr7_P3-_w",
+    "session_tag_hex": "0102030405060708",
+    "client_proof_b64u": "4ALcSIb1zp6ALRla2PqR9Rp5dt6XV3AgycBEj1gv0Nc",
+    "server_proof_b64u": "ZEFxX9pIIYxXR1mCANTKhoSsYpThaar766Vo5OSOqAo"
+  },
+  "frame": {
+    "session_tag_hex": "0102030405060708",
+    "sequence": 42,
+    "packet_hex": "450000140001400040012e9c0a49000201010101",
+    "frame_hex": "5754554e010100000102030405060708000000000000002a00140000450000140001400040012e9c0a49000201010101"
+  }
+}

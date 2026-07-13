@@ -1,0 +1,37 @@
+{
+	admin off
+	persist_config off
+
+	servers {
+		timeouts {
+			read_header 5s
+			idle 60s
+		}
+		max_header_size 16KiB
+		protocols h1 h2
+	}
+
+	log default {
+		level INFO
+		format filter {
+			request>uri query {
+				replace device_id REDACTED
+			}
+			wrap json
+		}
+	}
+}
+
+vpn.example.com {
+	tls {
+		protocols tls1.2 tls1.3
+	}
+
+	@signal path /v1/signal
+	log_skip @signal
+	reverse_proxy @signal 127.0.0.1:8787 {
+		header_up X-Forwarded-For {remote_host}
+	}
+
+	respond 404
+}

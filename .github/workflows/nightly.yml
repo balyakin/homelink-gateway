@@ -1,0 +1,80 @@
+name: nightly
+on:
+  schedule: [{cron: "17 2 * * *"}]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  long-validation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: go test -race -count=100 -timeout=30m ./internal/application/... ./internal/adapter/...
+      - run: HOMELINK_LONG_STRESS=1 go test -race -count=1 -run=Stress -timeout=2m ./internal/application/...
+      - run: go test ./pkg/homelinkv1 -run=^$ -fuzz=^FuzzDecodeFrame$ -fuzztime=10m
+      - run: go test ./pkg/homelinkv1 -run=^$ -fuzz=^FuzzSignalEnvelope$ -fuzztime=10m
+      - run: go test ./pkg/homelinkv1 -run=^$ -fuzz=^FuzzIPPacket$ -fuzztime=10m
+      - run: go test ./pkg/homelinkv1 -run=^$ -fuzz=^FuzzControlMessage$ -fuzztime=10m
+  benchmarks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: mkdir -p artifacts
+      - name: Benchmark parent baseline
+        run: |
+          git worktree add --detach /tmp/homelink-benchmark-baseline "$GITHUB_SHA^"
+          (cd /tmp/homelink-benchmark-baseline && \
+            go test -run='^$' -bench='^Benchmark' -benchmem -count=5 \
+              ./pkg/homelinkv1 ./internal/domain/routing ./internal/application/router ./internal/adapter/tun) \
+            | tee artifacts/benchmarks-baseline.txt
+      - name: Benchmark current commit
+        run: |
+          go test -run='^$' -bench='^Benchmark' -benchmem -count=5 \
+            ./pkg/homelinkv1 ./internal/domain/routing ./internal/application/router ./internal/adapter/tun \
+            | tee artifacts/benchmarks-current.txt
+      - run: go run ./integration/benchcheck artifacts/benchmarks-baseline.txt artifacts/benchmarks-current.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: nightly-benchmarks-${{ github.sha }}
+          path: artifacts/benchmarks-*.txt
+  external-gates:
+    runs-on: [self-hosted, homelink-lab]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: make build-release
+      - run: sudo ./integration/netns_test.sh
+      - run: go run ./integration/reportcheck physical-iphone "$GITHUB_SHA" artifacts/physical-iphone-report.json
+      - run: go run ./integration/reportcheck n100-slo "$GITHUB_SHA" artifacts/n100-slo-report.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: homelink-lab-${{ github.sha }}
+          path: artifacts/
+  systemd-target-os:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [debian-12, ubuntu-24-04]
+    runs-on: [self-hosted, homelink-systemd, "${{ matrix.runner }}"]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: make build-release
+      - name: Exercise shipped units
+        run: |
+          mkdir -p artifacts
+          sudo --preserve-env=HOMELINK_SYSTEMD_PROVISIONER,HOMELINK_SYSTEMD_PION_REPORT \
+            env HOMELINK_DISPOSABLE_VM=1 ./integration/systemd_test.sh \
+            | tee "artifacts/systemd-${{ matrix.runner }}.log"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: systemd-${{ matrix.runner }}-${{ github.sha }}
+          path: artifacts/

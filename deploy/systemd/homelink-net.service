@@ -1,0 +1,15 @@
+[Unit]
+Description=HomeLink TUN and nftables setup
+Wants=network-online.target
+After=network-online.target
+Before=homelinkd.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/homelink/network.env
+ExecStart=/usr/local/libexec/homelink-net-up
+ExecStop=/usr/local/libexec/homelink-net-down
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

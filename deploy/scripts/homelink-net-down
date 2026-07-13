@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+LC_ALL=C
+umask 077
+
+exec 9>/run/lock/homelink-net.lock
+flock -x 9
+
+test "$(stat -c '%F:%a:%U:%G' /etc/homelink/network.env)" = 'regular file:640:root:homelink'
+
+TUN_NAME_VALUE=
+WAN_IF_VALUE=
+while IFS='=' read -r key value; do
+    case "$key" in
+        TUN_NAME) test -z "$TUN_NAME_VALUE"; TUN_NAME_VALUE=$value ;;
+        WAN_IF) test -z "$WAN_IF_VALUE"; WAN_IF_VALUE=$value ;;
+        '') ;;
+        *) exit 1 ;;
+    esac
+done </etc/homelink/network.env
+
+TUN_NAME=$TUN_NAME_VALUE
+WAN_IF=$WAN_IF_VALUE
+[[ "$TUN_NAME" =~ ^[a-zA-Z0-9_.-]{1,15}$ ]]
+[[ "$WAN_IF" =~ ^[a-zA-Z0-9_.:-]{1,32}$ ]]
+test "$TUN_NAME" = hlink0
+
+tables=$(nft list tables)
+if grep -Eq '^table inet homelink$' <<<"$tables"; then
+    table_rules=$(nft list table inet homelink)
+    ownership=$(awk 'NF { count++; if (count == 2) { sub(/^[[:space:]]*/, ""); print; exit } }' <<<"$table_rules")
+    test "$ownership" = 'comment "managed-by=homelink-v1"'
+    batch=$(mktemp /run/homelink-nft-down.XXXXXX)
+    trap 'rm -f -- "$batch"' EXIT
+    printf '%s\n' 'delete table inet homelink' >"$batch"
+    nft -f "$batch"
+fi
+
+if ip link show dev "$TUN_NAME" >/dev/null 2>&1; then
+    link_details=$(ip -details link show dev "$TUN_NAME")
+    grep -q 'tun' <<<"$link_details"
+    homelink_uid=$(id -u homelink)
+    [[ "$homelink_uid" =~ ^[0-9]+$ ]]
+    tuntap_details=$(ip tuntap show dev "$TUN_NAME")
+    grep -Eq "^$TUN_NAME: tun .*user $homelink_uid([[:space:]]|$)" <<<"$tuntap_details"
+    ip link set dev "$TUN_NAME" down
+    ip tuntap del dev "$TUN_NAME" mode tun
+fi

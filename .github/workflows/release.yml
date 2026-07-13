@@ -1,0 +1,139 @@
+name: release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  gates-and-provenance:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {fetch-depth: 0}
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - name: Verify signed semantic tag from clean main
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -z "$(git status --porcelain)"
+          git fetch --no-tags origin main
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          tag_object=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.sha')
+          tag_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq '.object.type')
+          test "$tag_type" = tag
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq '.verification.verified')" = true
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$tag_object" --jq '.object.sha')" = "$GITHUB_SHA"
+      - name: Download same-commit laboratory gates
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          run_id=$(gh run list --workflow nightly.yml --commit "$GITHUB_SHA" --status success \
+            --limit 1 --json databaseId --jq '.[0].databaseId')
+          test -n "$run_id"
+          mkdir -p artifacts
+          gh run download "$run_id" --name "homelink-lab-$GITHUB_SHA" --dir artifacts
+          go run ./integration/reportcheck physical-iphone "$GITHUB_SHA" artifacts/physical-iphone-report.json
+          go run ./integration/reportcheck n100-slo "$GITHUB_SHA" artifacts/n100-slo-report.json
+      - name: Re-run source gates
+        run: |
+          test "$(go version | awk '{print $3}')" = go1.26.5
+          go mod verify
+          go mod tidy
+          git diff --exit-code -- go.mod go.sum
+          ! grep -Eq '^(replace|exclude) ' go.mod
+          test -z "$(gofmt -l .)"
+          go generate ./...
+          git diff --exit-code
+          go vet ./...
+          go tool golangci-lint config verify
+          go tool golangci-lint run ./...
+          go tool govulncheck ./...
+          go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+          ./scripts/check-coverage.sh coverage.out
+          ./scripts/check-coverage_test.sh
+          CGO_ENABLED=1 go test -race -count=1 -timeout=10m ./...
+          make fuzz-smoke
+          make build-release
+          ./scripts/check-deploy.sh
+      - name: Validate release deployment inputs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes nftables
+          sed -e 's/$TUN_NAME/hlink0/g' -e 's/$WAN_IF/eth0/g' \
+            deploy/nftables/homelink.nft.template >/tmp/homelink.nft
+          sudo nft --check --file /tmp/homelink.nft
+          curl --fail --location --proto '=https' --tlsv1.2 --output /tmp/caddy.deb \
+            https://github.com/caddyserver/caddy/releases/download/v2.11.4/caddy_2.11.4_linux_amd64.deb
+          printf '%s  %s\n' \
+            1c6f5404f3622e46d401d81f4af59677d46b886229c6694d60fd936b87c72d3bb5d1fcf42b55c8d555769fa75acf434ab618fc7e0df2c79cf8512ee580d38d06 \
+            /tmp/caddy.deb | sha512sum --check --strict
+          sudo dpkg --install /tmp/caddy.deb
+          test "$(caddy version | awk '{print $1}')" = v2.11.4
+          caddy adapt --config deploy/caddy/Caddyfile.example --validate >/dev/null
+          caddy validate --config deploy/caddy/Caddyfile.example
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: verified-lab-evidence, path: artifacts/}
+
+  build-verify:
+    needs: gates-and-provenance
+    runs-on: ubuntu-24.04
+    container: golang:1.26.5-bookworm@sha256:18aedc16aa19b3fd7ded7245fc14b109e054d65d22ed53c355c899582bbb2113
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {fetch-depth: 0}
+      - name: Build twice in independent clean workspaces
+        run: |
+          git clone --quiet --no-local "$GITHUB_WORKSPACE" /tmp/homelink-build-a
+          git clone --quiet --no-local "$GITHUB_WORKSPACE" /tmp/homelink-build-b
+          git -C /tmp/homelink-build-a checkout --quiet "$GITHUB_SHA"
+          git -C /tmp/homelink-build-b checkout --quiet "$GITHUB_SHA"
+          make -C /tmp/homelink-build-a build-release
+          make -C /tmp/homelink-build-b build-release
+          diff \
+            <(cd /tmp/homelink-build-a/dist && sha256sum *) \
+            <(cd /tmp/homelink-build-b/dist && sha256sum *)
+          cp -a /tmp/homelink-build-b/dist "$GITHUB_WORKSPACE/dist"
+        shell: bash
+      - name: Vulnerability scan, SBOM and checksums
+        run: |
+          go tool govulncheck ./...
+          for file in dist/homelinkd-* dist/homelinkctl-*; do
+            go tool govulncheck -mode=binary "$file"
+            go tool syft "$file" -o "spdx-json=${file}.spdx.json"
+          done
+          (cd dist && sha256sum \
+            homelinkd-linux-amd64 homelinkd-linux-arm64 \
+            homelinkctl-linux-amd64 homelinkctl-linux-arm64 \
+            *.spdx.json >SHA256SUMS)
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          test "$(find dist -maxdepth 1 -type f -name '*.spdx.json' | wc -l)" -eq 4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: verified-release, path: dist/}
+
+  publish:
+    needs: build-verify
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: {name: verified-release, path: dist}
+      - name: Create and verify draft
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          test "$(find dist -maxdepth 1 -type f | wc -l)" -eq 9
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          for sbom in dist/*.spdx.json; do jq -e '.spdxVersion | startswith("SPDX-")' "$sbom" >/dev/null; done
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --title "$GITHUB_REF_NAME"
+          mkdir verified
+          gh release download "$GITHUB_REF_NAME" --dir verified
+          diff \
+            <(cd dist && find . -maxdepth 1 -type f -printf '%f\n' | sort) \
+            <(cd verified && find . -maxdepth 1 -type f -printf '%f\n' | sort)
+          (cd verified && sha256sum --check --strict SHA256SUMS)
+        shell: bash
+      - name: Publish verified draft
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false
+        env: {GH_TOKEN: "${{ github.token }}"}

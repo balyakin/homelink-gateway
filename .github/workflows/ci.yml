@@ -1,0 +1,97 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  module:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: test "$(go version | awk '{print $3}')" = go1.26.5
+      - run: go mod verify
+      - run: go mod tidy && git diff --exit-code -- go.mod go.sum
+      - run: '! grep -Eq "^(replace|exclude) " go.mod'
+  format-generate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: test -z "$(gofmt -l .)"
+      - run: go generate ./... && git diff --exit-code
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: go vet ./...
+      - run: go tool golangci-lint config verify
+      - run: go tool golangci-lint run ./...
+  vulnerability:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: go tool govulncheck ./...
+  unit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: go test -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+      - run: ./scripts/check-coverage.sh coverage.out
+      - run: ./scripts/check-coverage_test.sh
+  race:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: CGO_ENABLED=1 go test -race -count=1 -timeout=10m ./...
+  fuzz-smoke:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: make fuzz-smoke
+  cross-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with: {go-version: 1.26.5, cache: true}
+      - run: make build-release
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with: {name: binaries, path: dist/}
+  deployment-syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: sudo apt-get update && sudo apt-get install --yes nftables
+      - run: ./scripts/check-deploy.sh
+      - name: Validate nftables transaction
+        run: |
+          sed -e 's/$TUN_NAME/hlink0/g' -e 's/$WAN_IF/eth0/g' \
+            deploy/nftables/homelink.nft.template >/tmp/homelink.nft
+          sudo nft --check --file /tmp/homelink.nft
+      - name: Install and validate exact Caddy
+        run: |
+          curl --fail --location --proto '=https' --tlsv1.2 \
+            --output /tmp/caddy.deb \
+            https://github.com/caddyserver/caddy/releases/download/v2.11.4/caddy_2.11.4_linux_amd64.deb
+          printf '%s  %s\n' \
+            1c6f5404f3622e46d401d81f4af59677d46b886229c6694d60fd936b87c72d3bb5d1fcf42b55c8d555769fa75acf434ab618fc7e0df2c79cf8512ee580d38d06 \
+            /tmp/caddy.deb | sha512sum --check --strict
+          sudo dpkg --install /tmp/caddy.deb
+          test "$(caddy version | awk '{print $1}')" = v2.11.4
+          caddy adapt --config deploy/caddy/Caddyfile.example --validate >/dev/null
+          caddy validate --config deploy/caddy/Caddyfile.example

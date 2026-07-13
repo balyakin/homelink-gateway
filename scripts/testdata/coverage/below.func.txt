@@ -1,0 +1,9 @@
+github.com/balyakin/homelink-gateway/internal/platform/config/a.go:1: f (statements) 79.9%
+github.com/balyakin/homelink-gateway/internal/adapter/devicestore/a.go:1: f (statements) 79.9%
+github.com/balyakin/homelink-gateway/internal/application/devices/a.go:1: f (statements) 84.9%
+github.com/balyakin/homelink-gateway/internal/application/router/a.go:1: f (statements) 84.9%
+github.com/balyakin/homelink-gateway/internal/domain/device/a.go:1: f (statements) 89.9%
+github.com/balyakin/homelink-gateway/pkg/homelinkv1/a.go:1: f (statements) 89.9%
+github.com/balyakin/homelink-gateway/internal/adapter/signalingws/a.go:1: f (statements) 79.9%
+github.com/balyakin/homelink-gateway/internal/application/session/a.go:1: f (statements) 84.9%
+total: (statements) 84.9%
